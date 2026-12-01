@@ -1,6 +1,8 @@
 """Ciclo limitado, trilha de execução e respostas baseadas em evidências."""
 
 from dataclasses import dataclass
+from math import isfinite
+from time import monotonic
 from types import MappingProxyType
 from typing import Literal
 
@@ -33,10 +35,13 @@ LABELS = {
 class Limits:
     iterations: int = 6
     calls: int = 4
+    seconds: float = 90
 
     def __post_init__(self) -> None:
         if any(type(limit) is not int or limit < 1 for limit in (self.iterations, self.calls)):
             raise ValueError("Limites devem ser inteiros positivos.")
+        if not isfinite(self.seconds) or self.seconds <= 0:
+            raise ValueError("O limite de tempo deve ser positivo e finito.")
 
 
 @dataclass(frozen=True)
@@ -58,6 +63,7 @@ class Result:
 
 def run(message: str, operator: Operator, planner: Planner, backend: DemoBackend,
         limits: Limits = Limits()) -> Result:
+    deadline = monotonic() + limits.seconds
     history: list[Event] = []
     evidence: dict[str, str] = {}
     request = parse_request(message)
@@ -73,7 +79,7 @@ def run(message: str, operator: Operator, planner: Planner, backend: DemoBackend
         return Result(planner.name, outcome, reason, reply, tuple(history))
 
     def technical(reason: str) -> Result:
-        return close("technical_error", reason, "Falha técnica. Nenhuma liberação foi confirmada.")
+        return close("technical_error", reason, "Falha técnica. Esta execução terminou sem tentar liberar o envio.")
 
     def blocked(reason: str) -> Result:
         return close("blocked", reason, BLOCK_MESSAGES[reason])
@@ -86,11 +92,15 @@ def run(message: str, operator: Operator, planner: Planner, backend: DemoBackend
         return blocked("unauthorized")
 
     for _ in range(limits.iterations):
+        if monotonic() >= deadline:
+            return technical("time_limit")
         try:
             raw_proposal = planner.propose(message, request, MappingProxyType(dict(evidence)))
         except Exception as error:
             record("planner_error", type(error).__name__)
             return technical("planner_error")
+        if monotonic() >= deadline:
+            return technical("time_limit")
         try:
             tool = validate_proposal(raw_proposal, request.order_id)
         except ValueError as error:
@@ -117,23 +127,28 @@ def run(message: str, operator: Operator, planner: Planner, backend: DemoBackend
             return technical("call_limit")
         executed.add(fingerprint)
 
+        calls_before = calls
+
+        def on_call() -> None:
+            nonlocal calls
+            calls += 1
+            record("call", "started", tool)
+
         try:
-            raw_observation = execution.invoke(tool, request, operator, evidence)
-        except RuleBlocked as error:
-            record("denied", str(error), tool)
-            return blocked(str(error))
-        except StaleState:
-            record("call", "stale_state", tool)
-            return blocked("stale_state")
+            raw_observation = execution.invoke(tool, request, operator, evidence, on_call)
         except Exception as error:
-            record("call", type(error).__name__, tool)
-            if tool == "release_shipment":
+            started = calls > calls_before
+            if isinstance(error, RuleBlocked) and not started:
+                record("denied", str(error), tool)
+                return blocked(str(error))
+            record("tool_error", type(error).__name__, tool)
+            if tool == "release_shipment" and started:
+                if isinstance(error, StaleState):
+                    return blocked("stale_state")
                 reason = "write_timeout" if isinstance(error, TimeoutError) else "write_error"
                 return close("unknown", reason, _unknown_reply(request.order_id))
-            return technical("read_error")
+            return technical("read_error" if started else "execution_error")
 
-        calls += 1
-        record("call", "returned", tool)
         try:
             status = validate_observation(tool, raw_observation, request.order_id)
         except ValueError as error:

@@ -2,7 +2,7 @@
 
 from enum import Enum
 from threading import Lock
-from typing import Mapping
+from typing import Callable, Mapping
 
 from .contracts import Request
 
@@ -77,12 +77,15 @@ class Execution:
             raise RuleBlocked("missing_evidence")
 
     def invoke(self, tool: str, request: Request, operator: Operator,
-               evidence: Mapping[str, str]) -> dict:
+               evidence: Mapping[str, str], on_call: Callable[[], None]) -> dict:
         if tool == "get_order":
-            return self._backend.get_order(request.order_id)
-        if tool == "get_payment":
-            return self._backend.get_payment(request.order_id)
-        if tool == "release_shipment":
+            call = self._backend.get_order
+        elif tool == "get_payment":
+            call = self._backend.get_payment
+        elif tool == "release_shipment":
             self.check_release(request, operator, evidence)
-            return self._backend.release_shipment(request.order_id)
-        raise ValueError("unknown_tool")
+            call = self._backend.release_shipment
+        else:
+            raise ValueError("unknown_tool")
+        on_call()
+        return call(request.order_id)
