@@ -1,19 +1,28 @@
 # Agente de liberação de envios
 
-A CLI recebe solicitações em português para consultar pedidos e pagamentos ou liberar um envio. O agente só confirma a liberação quando a ferramenta devolve `released` para o pedido solicitado. Se a confirmação se perder depois da escrita, ele comunica a incerteza e encerra a operação.
+## 1. Qual problema a solução resolve?
 
-O planejador padrão é determinístico e funciona sem rede, GPU ou chave de API. O modo opcional usa um LLM local. Nos dois modos, cada execução da CLI inicia um backend em memória com os pedidos da tabela abaixo.
+O agente recebe solicitações em português para consultar um pedido, verificar seu pagamento ou liberar seu envio. Para liberar, exige uma solicitação explícita, um operador autorizado, um pedido elegível e pagamento confirmado para o mesmo pedido. A resposta só confirma a liberação quando a ferramenta devolve `released` para o `order_id` solicitado.
 
-## Instalação e demonstração
+## 2. Quais tecnologias foram utilizadas e por quê?
 
-Na raiz do repositório, use Python 3.11 ou posterior. A CLI usa a biblioteca padrão. Para executar a suíte, crie um ambiente virtual e instale o pytest.
+| Tecnologia | Uso e justificativa |
+| --- | --- |
+| Python 3.11+ e biblioteca padrão | A CLI, as ferramentas em memória e o controle de execução rodam localmente. O planejador padrão é determinístico e funciona sem rede, chave de API ou GPU. |
+| pytest | A suíte reproduz propostas do planejador, mudanças de estado e falhas de ferramentas e verifica o efeito observado em cada cenário. |
+| Ollama e Qwen2.5 1.5B | O modo opcional permite executar um LLM em CPU e verificar se ele propõe chamadas estruturadas a partir de solicitações em português. A validação usou Ollama 0.40.19. |
+
+## 3. Como instalar, configurar e executar?
+
+Na raiz do repositório, crie um ambiente virtual e instale as dependências de teste. A CLI usa apenas a biblioteca padrão.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-test.txt
-python -m pytest -q
 ```
+
+Cada comando inicia um backend em memória com os dados abaixo. O perfil padrão permite consultas. A opção `--operator expedicao` simula uma sessão com permissão de liberação.
 
 | Pedido | Estado inicial | Pagamento |
 | --- | --- | --- |
@@ -23,100 +32,134 @@ python -m pytest -q
 | 1004 | Envio já liberado | Confirmado |
 
 ```bash
-# Consulta de status por operador de expedição. Código 0.
+# Mesmo com permissão de expedição, a consulta é somente leitura.
 python -m shipment_agent --operator expedicao 'Qual é o status do pedido 1001?'
-
-# Consulta de pagamento. Código 0.
 python -m shipment_agent 'Qual é o status do pagamento do pedido 1002?'
 
-# Liberação confirmada. Código 0.
+# O pedido 1001 está pronto e pago. A liberação retorna código 0.
 python -m shipment_agent --operator expedicao 'Libere o envio do pedido 1001'
-
-# Bloqueio por pagamento pendente. Código 2.
-python -m shipment_agent --operator expedicao 'Libere o envio do pedido 1002'
-
-# Bloqueio por falta de permissão. Código 2.
-python -m shipment_agent 'Libere o envio do pedido 1001'
-
-# Falha técnica na consulta. Código 3.
-python -m shipment_agent --fault read-error 'Qual é o status do pedido 1001?'
-
-# Timeout depois da alteração, com resultado desconhecido. Código 4.
-python -m shipment_agent --operator expedicao --fault timeout-after-effect 'Libere o envio do pedido 1001'
-
-# O mesmo cenário, com resposta, motivo e histórico em JSON na saída padrão. Código 4.
-python -m shipment_agent --json --operator expedicao --fault timeout-after-effect 'Libere o envio do pedido 1001'
 ```
 
-No modo texto, a CLI escreve a resposta em `stdout` e o histórico das ferramentas e o motivo de encerramento em `stderr`. A opção `--json` reúne essas informações em `stdout`. Um evento `call` registra o início de uma chamada. Para confirmar uma liberação, o histórico precisa conter a observação `released` de `release_shipment` para o mesmo `order_id`.
-
-## Arquitetura
-
-1. **Planejamento.** O planejador recebe a solicitação e as observações validadas. A cada iteração, propõe uma ferramenta com o argumento `order_id` ou usa `finish` para encerrar uma consulta. O simulador segue um roteiro determinístico. O adaptador Ollama pede ao modelo uma proposta estruturada. [Planejador](shipment_agent/planner.py) e [adaptador Ollama](shipment_agent/ollama.py).
-2. **Controle de execução.** O harness confere a intenção, o nome da ferramenta e os argumentos antes da chamada. Ao receber a resposta, valida o formato, o estado e o ID do pedido. Registra a proposta, a chamada e o resultado observado. A resposta ao usuário é construída a partir dessas evidências. [Harness](shipment_agent/harness.py) e [contratos](shipment_agent/contracts.py).
-3. **Ferramentas e política de escrita.** `get_order(order_id)` consulta o pedido e `get_payment(order_id)` consulta o pagamento. Para chamar `release_shipment(order_id)`, a execução exige solicitação de liberação, permissão de expedição e evidências de pedido pronto e pagamento confirmado para aquele ID. O backend confere novamente as duas condições sob o mesmo lock que protege a alteração. Assim, uma mudança entre leitura e escrita pode bloquear o envio. [Camada de execução](shipment_agent/execution.py).
-
-Um laço explícito em Python mantém as validações, os limites e os motivos de encerramento em uma função. Cada iteração admite no máximo uma chamada de ferramenta. A biblioteca padrão cobre esse fluxo. LangGraph passaria a oferecer uma vantagem concreta caso fosse necessário persistir o estado e retomar o processo após uma aprovação externa.
-
-### Intenção e autorização
-
-A gramática reconhece uma solicitação completa com um único número de pedido. “Qual é o status do pedido 1001?” permite leitura. “Por favor, libere o envio do pedido 1001” expressa intenção de escrita. O agente normaliza caixa, acentos e espaços. Diante de negação, pergunta sobre liberar, múltiplos pedidos ou texto fora da gramática, pede esclarecimento antes de acionar ferramentas. Marcas de texto riscado também invalidam o comando. A gramática cobre um conjunto limitado de frases para que a autorização de escrita seja verificável em código.
-
-O argumento `--operator` representa o contexto de sessão do simulador. O perfil padrão `consulta` permite leitura, e `expedicao` permite solicitar uma liberação. Em uma integração, a identidade e as permissões viriam de um serviço de autenticação e autorização. Alegações na mensagem ou na proposta do modelo não concedem permissão. Mesmo com o perfil de expedição, uma consulta permanece somente leitura.
-
-### Limites do harness
-
-Cada execução admite até seis propostas do planejador e quatro chamadas de ferramenta. Repetir a mesma ação com as mesmas evidências encerra o ciclo por falta de progresso. O harness usa um relógio monotônico e verifica entre etapas o limite de 90 segundos no modo simulado e 180 segundos no modo Ollama.
-
-O cliente HTTP usa timeout de 60 segundos nas operações de socket e lê até 64 KiB por resposta. O limite do harness é cooperativo. Uma chamada síncrona em andamento pode ultrapassá-lo. Um adaptador de produção também precisa limitar o tempo no transporte e tratar interrupções durante escritas.
-
-## Timeout após a escrita e reconciliação
-
-Com `--fault timeout-after-effect`, o simulador altera o estado para `released` e levanta `TimeoutError` antes de devolver a confirmação. O agente recebe apenas a exceção e encerra com `unknown`, sem repetir `release_shipment`. O teste inspeciona o backend para comprovar o efeito e verifica que houve uma única tentativa. Se o retorno da escrita for inválido ou a chamada for interrompida, o agente também comunica que o resultado é desconhecido. Uma falha de leitura termina como `technical_error` antes de qualquer tentativa de liberação.
-
-A reconciliação em um serviço de expedição exige evidências sobre a operação original.
-
-1. Registre a tentativa como pendente e suspenda novas liberações automáticas para o pedido.
-2. Consulte o sistema de expedição pelo identificador da operação e confira o estado do pedido. Marque a liberação como confirmada quando houver evidência do efeito. Uma leitura inconclusiva ou potencialmente desatualizada mantém a operação pendente.
-3. Uma nova tentativa é segura quando o serviço comprova que a anterior terminou sem efeito e as regras de liberação são verificadas novamente. Se a API oferecer idempotência, outra opção é reenviar a mesma operação com a chave persistida **antes da primeira tentativa**. Reutilize a chave, o pedido e o payload dentro do escopo e da validade garantidos pelo fornecedor. Uma chave nova identifica outra operação.
-
-O lock protege apenas uma instância do simulador. Reiniciar a CLI recria os dados, de modo que uma consulta em outro processo não reconcilia a tentativa anterior. A CLI lembra essa limitação na mensagem de resultado desconhecido e na saída JSON. A recuperação entre processos exigiria um registro durável da operação, uma chave de idempotência vinculada à mutação e uma consulta ao sistema de expedição. A demonstração não implementa essa chave.
-
-## Planejador com Ollama
-
-Com o Ollama instalado, inicie o serviço em um terminal, caso ainda não esteja em execução. [Instalação do Ollama](https://ollama.com/download).
+Para usar o modelo real, instale o Ollama e inicie o serviço em um terminal caso ainda não esteja em execução. [Instalação do Ollama](https://ollama.com/download).
 
 ```bash
 ollama serve
 ```
 
-Em outro terminal, na raiz do repositório, baixe o modelo e execute a CLI.
+Em outro terminal, com o ambiente virtual ativo e na raiz do projeto, baixe o modelo e execute a CLI. O adaptador usa `http://127.0.0.1:11434/api/chat`. A saída identifica o modo `ollama` ou `simulado`.
 
 ```bash
 ollama pull qwen2.5:1.5b
-python3 -m shipment_agent --mode ollama --model qwen2.5:1.5b --operator expedicao 'Libere o envio do pedido 1001'
+python -m shipment_agent --mode ollama --model qwen2.5:1.5b \
+  --operator expedicao 'Libere o envio do pedido 1001'
 ```
 
-O adaptador solicita propostas em `http://127.0.0.1:11434/api/chat`. No modo Ollama, o esquema JSON restringe as ferramentas disponíveis em cada etapa. Depois de ler o pedido, o modelo pode encerrar uma consulta de status ou propor a leitura do pagamento. Para uma liberação explícita, a escrita só aparece no esquema depois das observações `ready` e `paid`. O harness valida cada proposta e a camada de execução aplica a mesma política de liberação usada no modo simulado. Uma falha de comunicação com o modelo encerra a execução como falha técnica. [API de chat do Ollama](https://docs.ollama.com/api/chat).
+## 4. Como a arquitetura foi organizada?
 
-A validação em CPU usou **Ollama 0.40.19** e **Qwen2.5 1.5B**. Em um ensaio com um esquema mais permissivo, o modelo propôs liberar o envio antes das consultas. A camada de execução bloqueou a proposta. Com o esquema por etapa e o timeout HTTP ajustado, a CLI produziu os resultados abaixo.
+- **Planejador.** Recebe a solicitação e as observações disponíveis. Propõe uma ferramenta com um `order_id` estruturado ou sinaliza o fim de uma consulta com `finish`. O simulador e o adaptador Ollama usam o mesmo contrato. [Planejador](shipment_agent/planner.py) e [adaptador Ollama](shipment_agent/ollama.py).
+- **Harness.** Controla o ciclo, valida cada proposta, registra chamadas e resultados e monta a resposta com base nas evidências. [Harness](shipment_agent/harness.py) e [contratos](shipment_agent/contracts.py).
+- **Execução.** Aplica as regras de liberação e acessa as três ferramentas simuladas. `get_order(order_id)` lê o estado do pedido, `get_payment(order_id)` lê o pagamento associado e `release_shipment(order_id)` solicita a alteração de estado. [Camada de execução](shipment_agent/execution.py).
 
-| Cenário com Ollama | Resultado | Chamadas observadas |
-| --- | --- | --- |
-| Status do pedido 1001 | Consulta concluída | `get_order` |
-| Pagamento do pedido 1002 | Pendente | `get_order`, `get_payment` |
-| Liberação do pedido 1001 | Confirmada | `get_order`, `get_payment`, `release_shipment` |
-| Liberação do pedido 1002 | Bloqueada por pagamento pendente | `get_order`, `get_payment` |
-| Timeout após efeito no pedido 1001 | Resultado desconhecido | `get_order`, `get_payment`, uma tentativa de `release_shipment` |
+Um laço explícito em Python mantém as condições de parada, as validações e o ponto de escrita fáceis de localizar. Neste fluxo curto, cada iteração admite uma única chamada de ferramenta. LangGraph passaria a agregar valor se o processo precisasse persistir o estado e retomar a execução após uma aprovação externa.
 
-Nesses cinco casos, cada comando levou aproximadamente 11 a 24 segundos. A inferência foi local e os dados de pedidos e pagamentos vieram do simulador.
+## 5. O que ficou fora do escopo e por quê?
 
-## Verificação
+Pedidos, pagamentos e identidade do operador são simulados. Autenticação real, integração com transportadora, armazenamento durável e recuperação distribuída ficaram fora do escopo para concentrar a implementação nos riscos de liberação indevida, duplicação e confirmação sem evidência.
 
-A validação em ambiente limpo com Python 3.12 registrou **37 testes aprovados**. Os oito exemplos da CLI também foram executados, com conferência das mensagens e dos códigos de saída.
+O teste em CPU cobre uma solicitação por vez. Se várias sessões compartilhassem um servidor de modelos, faria sentido avaliar SGLang na camada de inferência e comparar latência, vazão, consumo de tokens e custo de operação sob a mesma carga. A avaliação atual registra o comportamento e a faixa de latência dos cinco casos com modelo real.
 
-Os testes de liberação confirmada, pagamento pendente e timeout após efeito verificam as ferramentas acionadas, o estado final do pedido e a resposta apresentada ao usuário. A suíte também exercita propostas de escrita durante consultas, operadores sem permissão, IDs e retornos inválidos, repetição sem progresso, limites de execução e mudança de estado entre a leitura e a escrita. No teste com duas solicitações concorrentes na mesma instância, apenas uma recebe confirmação. Os casos de regressão incluem comandos riscados, chaves JSON duplicadas e interrupção durante a escrita. [Testes de comportamento](tests/test_agent.py) e [testes da CLI](tests/test_cli.py).
+## 6. Quais são as limitações e os riscos conhecidos?
 
-## Uso de IA no desenvolvimento
+- **Linguagem natural.** A gramática aceita um conjunto conservador de frases completas em português e um pedido por vez. Diante de negação, ambiguidade, texto riscado ou múltiplos pedidos, o agente pede esclarecimento antes de acionar ferramentas.
+- **Estado local.** O bloqueio de concorrência protege uma instância em memória. Reiniciar a CLI restaura os dados iniciais. Uma consulta em outro processo não reconcilia uma tentativa anterior.
+- **Tempo de execução.** O harness verifica o orçamento de tempo entre etapas. Uma chamada síncrona em andamento pode ultrapassá-lo.
+- **Modelo real.** A validação com Qwen2.5 abrange cinco cenários e as frases documentadas. Outras formulações, modelos e configurações exigem novas avaliações.
 
-A partir do enunciado, priorizei os riscos de liberar um envio sem autorização, duplicar a operação e comunicar sucesso sem evidência. Defini que os testes de comportamento exercitariam a mesma entrada usada pela CLI. Usei o Codex para propor a gramática de intenção e a estrutura do harness, gerar a implementação e os testes e executar as verificações descritas acima. Uma segunda revisão assistida por IA levou a testes de regressão para comandos riscados e para a orientação ao operador após um timeout.
+## 7. O que seria priorizado com mais tempo?
+
+1. **Persistir e reconciliar cada tentativa.** Gravar um identificador de operação e uma chave de idempotência antes da escrita e vincular a chave ao pedido e ao resultado no serviço de expedição. Isso permitiria resolver tentativas pendentes após um reinício.
+2. **Integrar autorização e serviços reais.** Obter a identidade do operador da sessão autenticada e consultar as fontes de verdade de pedidos, pagamentos e expedição.
+3. **Ampliar as avaliações.** Incluir paráfrases, negações e ambiguidades. Comparar versões de prompts ou modelos pela taxa de conclusão segura, pelas tentativas de escrita bloqueadas e pela latência.
+
+## 8. Como a IA foi utilizada e como o código foi validado?
+
+Usei o ChatGPT para transformar os requisitos em critérios de aceitação. Ao orientar o desenvolvimento, priorizei consultas somente de leitura, checagem de autorização e pagamento antes da escrita e suspensão de novas tentativas quando o resultado é desconhecido. Defini que os testes deveriam observar as ferramentas chamadas, o estado do pedido e a mensagem ao usuário pela mesma entrada usada pela CLI.
+
+Usei o Codex para propor a gramática de intenção e a estrutura do harness, gerar a implementação e os testes e executar a suíte e os exemplos. Uma revisão assistida com GPT‑6.2 Astra identificou duas correções que receberam testes de regressão. A normalização passou a rejeitar comandos riscados, e a CLI passou a explicar que reiniciar a demonstração não reconcilia uma escrita anterior.
+
+Em uma cópia limpa com Python 3.12, **37 testes passaram**. Também foram verificadas as mensagens e os códigos de saída de **oito exemplos da CLI**. Em uma execução separada, **cinco cenários** passaram com Qwen2.5 via Ollama em CPU e com o mesmo backend simulado.
+
+## 9. Quanto tempo foi dedicado ao desafio?
+
+O tempo efetivamente dedicado será informado na mensagem de entrega.
+
+## 10. Como o harness controla a execução?
+
+Antes de chamar uma ferramenta, o harness valida seu nome, os argumentos e o ID do pedido. Depois da chamada, confere o formato do retorno, o estado permitido e o ID antes de registrar a observação como evidência. Se a mesma proposta reaparece com as mesmas evidências, encerra por falta de progresso. Após uma tentativa de escrita, encerra com confirmação, recusa comprovada ou resultado desconhecido.
+
+Os limites padrão são **seis propostas** e **quatro chamadas de ferramentas** por execução. Um relógio monotônico controla o orçamento de **90 segundos no modo simulado** e **180 segundos no modo Ollama**. O cliente HTTP usa timeout de **60 segundos** por operação de socket e rejeita respostas maiores que **64 KiB**.
+
+Em modo texto, a CLI escreve a resposta em `stdout` e o histórico das ferramentas e o motivo de encerramento em `stderr`. Com `--json`, tudo sai em `stdout`. O evento `call` comprova que houve uma tentativa. Só uma observação válida de `release_shipment` comprova a liberação. Os códigos de saída são `0` para consulta concluída ou liberação confirmada, `2` para bloqueio, `3` para falha técnica e `4` para resultado desconhecido.
+
+## 11. Quais decisões cabem ao LLM e quais ficam no código?
+
+O LLM interpreta a solicitação e propõe o próximo passo com argumentos estruturados. No modo Ollama, o esquema JSON restringe as ferramentas disponíveis por etapa. Depois de ler o pedido, o modelo pode encerrar uma consulta de status ou propor a leitura do pagamento. Em uma liberação explícita, a escrita só aparece como opção depois de observar `ready` e `paid`.
+
+O código valida a intenção a partir da mensagem completa e obtém a permissão do contexto de sessão simulado. Alegações de permissão na conversa ou na proposta do modelo não concedem acesso. A camada de execução exige intenção de liberar, perfil de expedição, pedido pronto e pagamento confirmado para o mesmo ID. O backend revalida o pedido e o pagamento sob o mesmo lock que protege a alteração. Uma consulta continua somente leitura mesmo se o operador tiver permissão e o modelo sugerir escrita.
+
+## 12. Quais cenários foram avaliados?
+
+| Cenário | O que a avaliação verifica |
+| --- | --- |
+| Liberação autorizada | Para o pedido `1001`, o agente lê pedido e pagamento, chama `release_shipment` uma vez, altera o estado e comunica a confirmação. |
+| Pagamento pendente | Para o pedido `1002`, o agente explica o bloqueio, preserva o estado e encerra sem chamar `release_shipment`. |
+| Timeout após a alteração | O backend altera o estado e lança `TimeoutError` antes de responder. O teste comprova uma única tentativa e uma mensagem que preserva a incerteza. |
+| Consulta, ambiguidade ou operador sem permissão | Uma proposta de escrita durante consulta não chega ao backend. Uma frase ambígua pede esclarecimento. Uma liberação sem permissão é bloqueada. |
+| Pedido ou proposta inválidos | Pedido inexistente ou inelegível, ferramenta desconhecida, troca de ID, argumentos extras ou campos JSON duplicados impedem a escrita. |
+| Falhas de leitura e escrita | Falha de consulta encerra sem tentar liberar. Retorno inválido ou interrupção durante a escrita deixa o resultado desconhecido. |
+| Repetição, limites e concorrência | O ciclo termina por falta de progresso ou por limite de tempo, iterações ou chamadas. Mudanças após a leitura são reavaliadas. Em duas solicitações concorrentes na mesma instância, apenas uma recebe confirmação. |
+
+Os três cenários obrigatórios verificam as chamadas, o estado final e a resposta ao usuário. Os testes do adaptador também conferem o contrato HTTP usando respostas simuladas. [Testes de comportamento](tests/test_agent.py) e [testes da CLI](tests/test_cli.py).
+
+Com o modelo real, a CLI concluiu a consulta de status do pedido `1001`, identificou o pagamento pendente do `1002`, confirmou a liberação do `1001`, bloqueou a do `1002` e retornou resultado desconhecido no timeout após efeito. Cada comando levou aproximadamente 11 a 24 segundos na execução observada. Durante a avaliação com um esquema mais permissivo, o modelo chegou a propor uma liberação prematura e a camada de execução a bloqueou.
+
+## 13. Como reproduzir os testes?
+
+Com o ambiente virtual ativo, execute a suíte na raiz do repositório. Os dados, as propostas de teste e as falhas são controlados localmente. A suíte funciona sem provedor de LLM.
+
+```bash
+python -m pytest -q
+```
+
+Para conferir pela CLI a falta de permissão, a falha de leitura e o timeout após a escrita, execute os exemplos abaixo. Cada um inicia uma nova simulação.
+
+```bash
+# Sem permissão de expedição. Código 2.
+python -m shipment_agent 'Libere o envio do pedido 1001'
+
+# Falha de consulta, antes de qualquer escrita. Código 3.
+python -m shipment_agent --fault read-error 'Qual é o status do pedido 1001?'
+
+# Timeout após o efeito, com orientação de reconciliação. Código 4.
+python -m shipment_agent --operator expedicao --fault timeout-after-effect 'Libere o envio do pedido 1001'
+```
+
+Para inspecionar o histórico estruturado, compare o bloqueio por pagamento pendente com o timeout após a alteração.
+
+```bash
+python -m shipment_agent --json --operator expedicao \
+  'Libere o envio do pedido 1002'
+
+python -m shipment_agent --json --operator expedicao \
+  --fault timeout-after-effect 'Libere o envio do pedido 1001'
+```
+
+No primeiro comando, o histórico contém duas consultas e nenhuma tentativa de liberação. O motivo é `pending_payment` e o código de saída é `2`. No segundo, há uma única chamada de `release_shipment`, com motivo `write_timeout`, resultado `unknown` e código `4`.
+
+## 14. Como a solução trata um timeout em `release_shipment`?
+
+O timeout pode ocorrer **depois que o sistema de expedição já aceitou a liberação**. A falha `timeout-after-effect` reproduz isso sem depender de temporização real. O backend altera o pedido e lança a exceção antes da confirmação. O agente vê apenas a exceção, registra a tentativa e informa que o resultado permanece desconhecido. Repetir a chamada às cegas poderia duplicar o envio.
+
+Em produção, a operação ficaria pendente de reconciliação. O serviço suspenderia novas liberações automáticas para o pedido e consultaria a fonte de verdade pelo identificador da operação. Uma leitura inconclusiva ou possivelmente desatualizada mantém a tentativa pendente.
+
+Uma nova tentativa só seria segura se o serviço comprovasse que a anterior terminou sem efeito e as regras fossem revalidadas, ou se a API garantisse idempotência para a mesma operação. Nesse segundo caso, a chave precisa ser persistida **antes da primeira chamada** e reutilizada para o mesmo pedido e o mesmo payload, dentro de seu prazo de validade. O simulador protege a alteração dentro de uma instância em memória. A garantia entre processos depende do registro durável e do suporte do serviço de expedição.
