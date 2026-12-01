@@ -15,17 +15,20 @@ def test_status_cli(capsys):
 
 def test_ollama_cli_with_simulated_http(monkeypatch, capsys):
     actions = iter(["get_order", "get_payment", "release_shipment"])
+    allowed = iter([["get_order"], ["get_payment"], ["release_shipment"]])
     expected_evidence = iter([{}, {"get_order": "ready"}, {"get_order": "ready", "get_payment": "paid"}])
 
     class FakeHttp:
         def open(self, request, timeout):
             assert request.full_url == "http://127.0.0.1:11434/api/chat"
             assert request.method == "POST"
-            assert timeout == 30
+            assert timeout == 60
             payload = json.loads(request.data)
             assert payload["model"] == "teste"
             assert payload["stream"] is False
-            assert payload["format"]["properties"]["arguments"]["required"] == ["order_id"]
+            properties = payload["format"]["properties"]
+            assert properties["arguments"]["required"] == ["order_id"]
+            assert properties["tool"]["enum"] == next(allowed)
             user_input = json.loads(payload["messages"][1]["content"])
             assert user_input == {
                 "solicitacao": "Libere o envio do pedido 1001",

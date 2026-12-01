@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict
 
 from .execution import DemoBackend, Operator
-from .harness import run
+from .harness import Limits, run
 from .ollama import OllamaPlanner
 from .planner import LocalPlanner
 
@@ -36,7 +36,8 @@ def main(argv: list[str] | None = None) -> int:
     planner = OllamaPlanner(args.model) if args.mode == "ollama" else LocalPlanner()
     backend = DemoBackend(timeout_after_effect=args.fault == "timeout-after-effect",
                           fail_read=args.fault == "read-error")
-    result = run(args.message, Operator(args.operator), planner, backend)
+    limits = Limits(seconds=180) if args.mode == "ollama" else Limits()
+    result = run(args.message, Operator(args.operator), planner, backend, limits)
     if args.json:
         report = asdict(result)
         if result.outcome == "unknown":

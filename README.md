@@ -66,9 +66,9 @@ O argumento `--operator` representa o contexto de sessão do simulador. O perfil
 
 ### Limites do harness
 
-Cada execução admite até seis propostas do planejador e quatro chamadas de ferramenta. Repetir a mesma ação com as mesmas evidências encerra o ciclo por falta de progresso. O harness usa um relógio monotônico e verifica entre etapas o limite de 90 segundos em ambos os modos.
+Cada execução admite até seis propostas do planejador e quatro chamadas de ferramenta. Repetir a mesma ação com as mesmas evidências encerra o ciclo por falta de progresso. O harness usa um relógio monotônico e verifica entre etapas o limite de 90 segundos no modo simulado e 180 segundos no modo Ollama.
 
-O cliente HTTP usa timeout de 30 segundos nas operações de socket e lê até 64 KiB por resposta. O limite do harness é cooperativo. Uma chamada síncrona em andamento pode ultrapassá-lo. Um adaptador de produção também precisa limitar o tempo no transporte e tratar interrupções durante escritas.
+O cliente HTTP usa timeout de 60 segundos nas operações de socket e lê até 64 KiB por resposta. O limite do harness é cooperativo. Uma chamada síncrona em andamento pode ultrapassá-lo. Um adaptador de produção também precisa limitar o tempo no transporte e tratar interrupções durante escritas.
 
 ## Timeout após a escrita e reconciliação
 
@@ -97,9 +97,19 @@ ollama pull qwen2.5:1.5b
 python3 -m shipment_agent --mode ollama --model qwen2.5:1.5b --operator expedicao 'Libere o envio do pedido 1001'
 ```
 
-O adaptador solicita propostas em `http://127.0.0.1:11434/api/chat`. O harness valida cada proposta e a camada de execução aplica a mesma política de liberação usada no modo simulado. Uma falha de comunicação com o modelo encerra a execução como falha técnica. [API de chat do Ollama](https://docs.ollama.com/api/chat).
+O adaptador solicita propostas em `http://127.0.0.1:11434/api/chat`. No modo Ollama, o esquema JSON restringe as ferramentas disponíveis em cada etapa. Depois de ler o pedido, o modelo pode encerrar uma consulta de status ou propor a leitura do pagamento. Para uma liberação explícita, a escrita só aparece no esquema depois das observações `ready` e `paid`. O harness valida cada proposta e a camada de execução aplica a mesma política de liberação usada no modo simulado. Uma falha de comunicação com o modelo encerra a execução como falha técnica. [API de chat do Ollama](https://docs.ollama.com/api/chat).
 
-O teste da CLI verifica o corpo da requisição, a sequência de observações e a interpretação das propostas com respostas HTTP simuladas. A validação desta versão se limita a esse transporte.
+A validação em CPU usou **Ollama 0.40.19** e **Qwen2.5 1.5B**. Em um ensaio com um esquema mais permissivo, o modelo propôs liberar o envio antes das consultas. A camada de execução bloqueou a proposta. Com o esquema por etapa e o timeout HTTP ajustado, a CLI produziu os resultados abaixo.
+
+| Cenário com Ollama | Resultado | Chamadas observadas |
+| --- | --- | --- |
+| Status do pedido 1001 | Consulta concluída | `get_order` |
+| Pagamento do pedido 1002 | Pendente | `get_order`, `get_payment` |
+| Liberação do pedido 1001 | Confirmada | `get_order`, `get_payment`, `release_shipment` |
+| Liberação do pedido 1002 | Bloqueada por pagamento pendente | `get_order`, `get_payment` |
+| Timeout após efeito no pedido 1001 | Resultado desconhecido | `get_order`, `get_payment`, uma tentativa de `release_shipment` |
+
+Nesses cinco casos, cada comando levou aproximadamente 11 a 24 segundos. A inferência foi local e os dados de pedidos e pagamentos vieram do simulador.
 
 ## Verificação
 
