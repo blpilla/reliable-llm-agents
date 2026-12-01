@@ -46,3 +46,36 @@ def test_ollama_cli_with_simulated_http(monkeypatch, capsys):
     assert [entry["tool"] for entry in result["history"] if entry["event"] == "call"] == [
         "get_order", "get_payment", "release_shipment",
     ]
+
+
+def test_timeout_cli_explains_why_a_new_run_cannot_reconcile(capsys):
+    arguments = ["--operator", "expedicao", "--fault", "timeout-after-effect",
+                 "Libere o envio do pedido 1001"]
+    assert main(arguments) == 4
+    output = capsys.readouterr().out
+    assert "Suspenda novas tentativas até reconciliar o resultado" in output
+    assert "Uma nova execução da CLI reinicia os dados simulados" in output
+    assert main(["--json", *arguments]) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason"] == "write_timeout"
+    assert "não reconcilia esta tentativa" in result["simulation_notice"]
+    assert [entry["tool"] for entry in result["history"] if entry["event"] == "call"].count(
+        "release_shipment"
+    ) == 1
+
+
+def test_ollama_cli_rejects_duplicate_argument_fields(monkeypatch, capsys):
+    class FakeHttp:
+        def open(self, request, timeout):
+            content = '{"tool":"get_order","arguments":{"order_id":1002,"order_id":1001}}'
+            return io.BytesIO(json.dumps({
+                "done": True, "message": {"content": content},
+            }).encode())
+
+    monkeypatch.setattr(ollama, "build_opener", lambda _: FakeHttp())
+    code = main(["--mode", "ollama", "--model", "teste", "--operator", "expedicao",
+                 "--json", "Libere o envio do pedido 1001"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 3
+    assert result["reason"] == "planner_error"
+    assert [entry["tool"] for entry in result["history"] if entry["event"] == "call"] == []

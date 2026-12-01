@@ -33,6 +33,15 @@ _SCHEMA = {
 }
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields: dict[str, object] = {}
+    for name, value in pairs:
+        if name in fields:
+            raise ValueError("ollama_duplicate_field")
+        fields[name] = value
+    return fields
+
+
 class OllamaPlanner:
     name = "ollama"
 
@@ -63,7 +72,7 @@ class OllamaPlanner:
             data = response.read(_MAX_BYTES + 1)
         if len(data) > _MAX_BYTES:
             raise ValueError("ollama_response_size")
-        response_data = json.loads(data)
+        response_data = json.loads(data, object_pairs_hook=_unique_fields)
         if response_data.get("done") is not True or response_data.get("done_reason") == "length":
             raise ValueError("ollama_incomplete_response")
-        return json.loads(response_data["message"]["content"])
+        return json.loads(response_data["message"]["content"], object_pairs_hook=_unique_fields)

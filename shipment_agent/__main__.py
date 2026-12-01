@@ -11,6 +11,9 @@ from .ollama import OllamaPlanner
 from .planner import LocalPlanner
 
 _EXIT_CODES = {"read": 0, "confirmed": 0, "blocked": 2, "technical_error": 3, "unknown": 4}
+_RESET_NOTICE = (
+    "Uma nova execução da CLI reinicia os dados simulados e não reconcilia esta tentativa."
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -35,9 +38,14 @@ def main(argv: list[str] | None = None) -> int:
                           fail_read=args.fault == "read-error")
     result = run(args.message, Operator(args.operator), planner, backend)
     if args.json:
-        print(json.dumps(asdict(result), ensure_ascii=False))
+        report = asdict(result)
+        if result.outcome == "unknown":
+            report["simulation_notice"] = _RESET_NOTICE
+        print(json.dumps(report, ensure_ascii=False))
     else:
         print(f"Modo: {result.mode}\n{result.message}")
+        if result.outcome == "unknown":
+            print(_RESET_NOTICE)
         for entry in result.history:
             if entry.tool:
                 print(f"{entry.event} {entry.tool}({entry.order_id}) {entry.detail}", file=sys.stderr)

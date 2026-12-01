@@ -60,7 +60,7 @@ Um laço explícito em Python mantém as validações, os limites e os motivos d
 
 ### Intenção e autorização
 
-A gramática reconhece uma solicitação completa com um único número de pedido. “Qual é o status do pedido 1001?” permite leitura. “Por favor, libere o envio do pedido 1001” expressa intenção de escrita. O agente normaliza caixa, acentos e espaços. Diante de negação, pergunta sobre liberar, múltiplos pedidos ou texto fora da gramática, pede esclarecimento antes de acionar ferramentas. A gramática cobre um conjunto limitado de frases para que a autorização de escrita seja verificável em código.
+A gramática reconhece uma solicitação completa com um único número de pedido. “Qual é o status do pedido 1001?” permite leitura. “Por favor, libere o envio do pedido 1001” expressa intenção de escrita. O agente normaliza caixa, acentos e espaços. Diante de negação, pergunta sobre liberar, múltiplos pedidos ou texto fora da gramática, pede esclarecimento antes de acionar ferramentas. Marcas de texto riscado também invalidam o comando. A gramática cobre um conjunto limitado de frases para que a autorização de escrita seja verificável em código.
 
 O argumento `--operator` representa o contexto de sessão do simulador. O perfil padrão `consulta` permite leitura, e `expedicao` permite solicitar uma liberação. Em uma integração, a identidade e as permissões viriam de um serviço de autenticação e autorização. Alegações na mensagem ou na proposta do modelo não concedem permissão. Mesmo com o perfil de expedição, uma consulta permanece somente leitura.
 
@@ -72,7 +72,7 @@ O cliente HTTP usa timeout de 30 segundos nas operações de socket e lê até 6
 
 ## Timeout após a escrita e reconciliação
 
-Com `--fault timeout-after-effect`, o simulador altera o estado para `released` e levanta `TimeoutError` antes de devolver a confirmação. O agente recebe apenas a exceção e encerra com `unknown`, sem repetir `release_shipment`. O teste inspeciona o backend para comprovar o efeito e verifica que houve uma única tentativa. Se o retorno da escrita for inválido, o agente também comunica que o resultado é desconhecido. Uma falha de leitura termina como `technical_error` antes de qualquer tentativa de liberação.
+Com `--fault timeout-after-effect`, o simulador altera o estado para `released` e levanta `TimeoutError` antes de devolver a confirmação. O agente recebe apenas a exceção e encerra com `unknown`, sem repetir `release_shipment`. O teste inspeciona o backend para comprovar o efeito e verifica que houve uma única tentativa. Se o retorno da escrita for inválido ou a chamada for interrompida, o agente também comunica que o resultado é desconhecido. Uma falha de leitura termina como `technical_error` antes de qualquer tentativa de liberação.
 
 A reconciliação em um serviço de expedição exige evidências sobre a operação original.
 
@@ -80,7 +80,7 @@ A reconciliação em um serviço de expedição exige evidências sobre a opera�
 2. Consulte o sistema de expedição pelo identificador da operação e confira o estado do pedido. Marque a liberação como confirmada quando houver evidência do efeito. Uma leitura inconclusiva ou potencialmente desatualizada mantém a operação pendente.
 3. Uma nova tentativa é segura quando o serviço comprova que a anterior terminou sem efeito e as regras de liberação são verificadas novamente. Se a API oferecer idempotência, outra opção é reenviar a mesma operação com a chave persistida **antes da primeira tentativa**. Reutilize a chave, o pedido e o payload dentro do escopo e da validade garantidos pelo fornecedor. Uma chave nova identifica outra operação.
 
-O lock protege apenas uma instância do simulador. Reiniciar a CLI recria os dados, de modo que uma consulta em outro processo não reconcilia a tentativa anterior. A recuperação entre processos exigiria um registro durável da operação, uma chave de idempotência vinculada à mutação e uma consulta ao sistema de expedição. A demonstração não implementa essa chave.
+O lock protege apenas uma instância do simulador. Reiniciar a CLI recria os dados, de modo que uma consulta em outro processo não reconcilia a tentativa anterior. A CLI lembra essa limitação na mensagem de resultado desconhecido e na saída JSON. A recuperação entre processos exigiria um registro durável da operação, uma chave de idempotência vinculada à mutação e uma consulta ao sistema de expedição. A demonstração não implementa essa chave.
 
 ## Planejador com Ollama
 
@@ -103,10 +103,10 @@ O teste da CLI verifica o corpo da requisição, a sequência de observações e
 
 ## Verificação
 
-A validação em ambiente limpo com Python 3.12 registrou **31 testes aprovados**. Os oito exemplos da CLI também foram executados, com conferência das mensagens e dos códigos de saída.
+A validação em ambiente limpo com Python 3.12 registrou **37 testes aprovados**. Os oito exemplos da CLI também foram executados, com conferência das mensagens e dos códigos de saída.
 
-Os testes de liberação confirmada, pagamento pendente e timeout após efeito verificam as ferramentas acionadas, o estado final do pedido e a resposta apresentada ao usuário. A suíte também exercita propostas de escrita durante consultas, operadores sem permissão, IDs e retornos inválidos, repetição sem progresso, limites de execução e mudança de estado entre a leitura e a escrita. No teste com duas solicitações concorrentes na mesma instância, apenas uma recebe confirmação. [Testes de comportamento](tests/test_agent.py) e [testes da CLI](tests/test_cli.py).
+Os testes de liberação confirmada, pagamento pendente e timeout após efeito verificam as ferramentas acionadas, o estado final do pedido e a resposta apresentada ao usuário. A suíte também exercita propostas de escrita durante consultas, operadores sem permissão, IDs e retornos inválidos, repetição sem progresso, limites de execução e mudança de estado entre a leitura e a escrita. No teste com duas solicitações concorrentes na mesma instância, apenas uma recebe confirmação. Os casos de regressão incluem comandos riscados, chaves JSON duplicadas e interrupção durante a escrita. [Testes de comportamento](tests/test_agent.py) e [testes da CLI](tests/test_cli.py).
 
 ## Uso de IA no desenvolvimento
 
-A partir do enunciado, priorizei os riscos de liberar um envio sem autorização, duplicar a operação e comunicar sucesso sem evidência. Defini que os testes de comportamento exercitariam a mesma entrada usada pela CLI. Usei o Codex para propor a gramática de intenção e a estrutura do harness, gerar a implementação e os testes e executar as verificações descritas acima.
+A partir do enunciado, priorizei os riscos de liberar um envio sem autorização, duplicar a operação e comunicar sucesso sem evidência. Defini que os testes de comportamento exercitariam a mesma entrada usada pela CLI. Usei o Codex para propor a gramática de intenção e a estrutura do harness, gerar a implementação e os testes e executar as verificações descritas acima. Uma segunda revisão assistida por IA levou a testes de regressão para comandos riscados e para a orientação ao operador após um timeout.

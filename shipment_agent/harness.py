@@ -136,6 +136,11 @@ def run(message: str, operator: Operator, planner: Planner, backend: DemoBackend
 
         try:
             raw_observation = execution.invoke(tool, request, operator, evidence, on_call)
+        except KeyboardInterrupt:
+            if tool != "release_shipment" or calls == calls_before:
+                raise
+            record("tool_error", "KeyboardInterrupt", tool)
+            return close("unknown", "write_interrupted", _unknown_reply(request.order_id))
         except Exception as error:
             started = calls > calls_before
             if isinstance(error, RuleBlocked) and not started:
@@ -188,4 +193,4 @@ def _read_reply(request: Request, evidence: dict[str, str]) -> str | None:
 
 def _unknown_reply(order_id: int) -> str:
     return (f"Não foi possível confirmar a liberação do pedido {order_id}. "
-            "Consulte o estado antes de tentar novamente.")
+            "Suspenda novas tentativas até reconciliar o resultado na fonte de expedição.")

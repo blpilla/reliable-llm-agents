@@ -13,6 +13,7 @@ STATUSES = MappingProxyType({
     "release_shipment": frozenset({"released"}),
 })
 
+_PORTUGUESE_ACCENTS = str.maketrans("áàâãéêíóôõúüç", "aaaaeeiooouuc")
 _TARGET = r"(?:n[º°.]?\s*)?#?(?P<order_id>[1-9][0-9]{0,8})"
 _PATTERNS = {
     "release": (rf"(?:por favor,? )?(?:libere|liberar|solicito a liberacao d[eo]) "
@@ -34,10 +35,8 @@ class Request:
 def parse_request(message: str) -> Request | None:
     if not isinstance(message, str) or not 1 <= len(message) <= 500:
         return None
-    normalized = "".join(
-        char for char in unicodedata.normalize("NFD", message.casefold())
-        if not unicodedata.combining(char)
-    )
+    # Preserve marks like strikethrough, which must invalidate a command.
+    normalized = unicodedata.normalize("NFC", message.lower()).translate(_PORTUGUESE_ACCENTS)
     normalized = " ".join(normalized.split())
     for intent, pattern in _PATTERNS.items():
         match = re.fullmatch(pattern, normalized)
